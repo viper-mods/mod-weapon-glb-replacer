@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.1
+
+- **Fixed modular weapon part models (e.g. `w_ar_duke_01_stock_01`) staying `[WAIT]` and not replacing**:
+  - Added direct RAGE9 streaming asset-store resolution across **`DrawableStore`** (`zdr`, `0x0A92_E7D0`), **`FragmentStore`** (`zft`, `0x0A92_E8A0`), and **`DwdStore`** (`zdd`, `0x0A92_E700`) — modular gun attachments (stocks, barrels, magazines, scopes, suppressors, grips, flashlights) live directly in these streaming stores rather than only as separate `CObject` entities.
+  - Added multi-namespace `atHash64_Ns` (`0x04F6_6800`, namespaces `0..16`) + `_hi`/`+hi` high-detail variant resolution AND loaded-slot embedded resource-name matching (`<name>.#dr` / `.#ft` / `.#dd`), so named targets like `w_ar_duke_01_stock_01` (with or without `.ydr`/`.#dr` suffix, any case) and 32-bit/64-bit hex hashes match immediately when resident.
+  - Deepened `CWeapon` / `CWeaponComponent` / `CDrawHandler` sub-drawable traversal so attached gun part drawables appear individually with their real asset name + hex hash in **F7 -> Equipped Weapon & Parts** and `equipped_weapon_hashes.txt`.
+  - Fixed `[LIVE]` vs `[WAIT]` status tracking when a mapping resolves via a 64-bit store key or embedded name, and added clear per-mapping status tags (`[LIVE]`, `[WAIT]`, `[ERR]`, `[OFF]`) + non-spammy diagnostic logging in `viper_weapon_glb_replacer.log`.
+
 ## v0.1.0
 
 - Initial release of **Weapon GLB Replacer** for GTA VI (VIper).

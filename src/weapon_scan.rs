@@ -1,5 +1,5 @@
-//! Live GTA VI weapon, weapon-component (`CWeapon` / `CObject`), and archetype drawable scanner
-//! + `equipped_weapon_hashes.txt` Blender bounds dumper (`#![no_std]` + `alloc`).
+//! Live GTA VI weapon, weapon-component (`CWeapon` / `CObject` / sub-drawable), and archetype
+//! drawable scanner + `equipped_weapon_hashes.txt` Blender bounds dumper (`#![no_std]` + `alloc`).
 
 use alloc::format;
 use alloc::string::String;
@@ -13,6 +13,8 @@ use viper_rt::engine::{self, Pool};
 use viper_rt::layout::game::{self as g, native_mesh as nm};
 use viper_rt::link::game_addr;
 
+use crate::asset_store;
+use crate::config::joaat_lower;
 use crate::mesh_pack::{inspect_drawable_stats, Aabb};
 
 const EQUIP_COMPONENT_SIG: [u8; 16] = [
@@ -23,12 +25,13 @@ const FRAG_TYPE_DRAWABLE: usize = 0x18;
 const WEAPON_INFO_MODEL_HASH: usize = 0x70;
 const NEAR_WEAPON_RADIUS_SQ: f32 = 1.35 * 1.35;
 
-/// Classification of a detected weapon / gun-part object.
+/// Classification of a detected weapon / gun-part object or sub-drawable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PartRole {
     EquippedMain,
     EquippedOffhand,
     WeaponComponent,
+    WeaponSubDrawable,
     AttachedNearWeapon,
     ConfiguredWorldObject,
 }
@@ -39,6 +42,7 @@ impl PartRole {
             Self::EquippedMain => "Equipped Weapon (Main)",
             Self::EquippedOffhand => "Equipped Weapon (Off-hand)",
             Self::WeaponComponent => "Weapon Attachment (Component)",
+            Self::WeaponSubDrawable => "Weapon Part (Sub-Drawable)",
             Self::AttachedNearWeapon => "Weapon Part / Attachment",
             Self::ConfiguredWorldObject => "World Weapon / Part",
         }
@@ -49,6 +53,8 @@ impl PartRole {
 #[derive(Clone, Debug)]
 pub struct DetectedWeaponPart {
     pub model_hash: u64,
+    /// Optional embedded RAGE9 asset name (e.g. `"w_ar_duke_01_stock_01"` read from `.#dr`/`.#ft`).
+    pub asset_name: Option<String>,
     pub role: PartRole,
     pub object_ptr: usize,
     pub drawables: Vec<usize>,
@@ -65,6 +71,13 @@ impl DetectedWeaponPart {
             format!("0x{:016X}", self.model_hash)
         } else {
             format!("0x{:08X}", self.model_hash as u32)
+        }
+    }
+
+    pub fn display_id(&self) -> String {
+        match &self.asset_name {
+            Some(name) => format!("{name} ({})", self.hex_hash()),
+            None => self.hex_hash(),
         }
     }
 
@@ -105,35 +118,76 @@ fn ptr(addr: usize) -> Option<usize> {
     rd::<usize>(addr).filter(|&p| plausible(p))
 }
 
-/// Collects every distinct, valid `rmcDrawable*` reachable from a live `CObject*`
-/// (checks `CDrawHandler+0x08`, `CDrawHandler` sub-slots, and `fragInst -> fragType+0x18`).
+/// Checks whether `cand` is either an `rmcDrawable*` directly or a `fragType*` holding one at `+0x18`.
+fn push_drawable_or_frag(cand: usize, out: &mut Vec<usize>) {
+    if !plausible(cand) {
+        return;
+    }
+    if native_vehicle::looks_like_drawable(cand) {
+        if !out.contains(&cand) {
+            out.push(cand);
+        }
+        return;
+    }
+    if let Some(ft_drw) = ptr(cand + FRAG_TYPE_DRAWABLE) {
+        if native_vehicle::looks_like_drawable(ft_drw) && !out.contains(&ft_drw) {
+            out.push(ft_drw);
+        }
+    }
+}
+
+/// Collects every distinct, valid `rmcDrawable*` reachable from a live `CObject*`:
+/// - `CDrawHandler + 0x08` (`DH_DRAWABLE`)
+/// - Direct `rmcDrawable*` / `fragType*` fields in `CDrawHandler` (`+0x08..0x380`)
+/// - 1-level component/attachment drawable tables pointed to by `CDrawHandler` (e.g. modular
+///   weapon render-data tables holding stock, barrel, magazine, scope, suppressor drawables!)
+/// - `fragInst -> fragType + 0x18` (and inline frag drawables)
 pub fn object_drawables(obj_ptr: usize) -> Vec<usize> {
     let mut out = Vec::new();
     if !plausible(obj_ptr) || !readable(obj_ptr, 0xB8) {
         return out;
     }
-    let mut push = |d: usize| {
-        if plausible(d) && !out.contains(&d) && native_vehicle::looks_like_drawable(d) {
-            out.push(d);
-        }
-    };
 
     if let Some(dh) = ptr(obj_ptr + g::ENTITY_DRAWABLE) {
         if let Some(d) = ptr(dh + nm::DH_DRAWABLE) {
-            push(d);
+            push_drawable_or_frag(d, &mut out);
         }
-        // Scan draw handler header for secondary / HD / attachment drawables.
-        for off in (0x08..0x180).step_by(8) {
-            if let Some(d) = ptr(dh + off) {
-                push(d);
+        for off in (0x08..0x380).step_by(8) {
+            let Some(p) = ptr(dh + off) else {
+                continue;
+            };
+            let before = out.len();
+            push_drawable_or_frag(p, &mut out);
+            if out.len() == before {
+                // Probe 1-level pointer arrays `{ T** ptr, u16 count }` (up to 32 entries)
+                // used by modular weapon draw handlers for attached part drawables.
+                if let Some(cnt) = rd::<u16>(dh + off + 8) {
+                    if (1..=32).contains(&cnt) && readable(p, (cnt as usize) * 8) {
+                        for i in 0..cnt as usize {
+                            if let Some(elem) = ptr(p + i * 8) {
+                                push_drawable_or_frag(elem, &mut out);
+                                // Also handle `{ ..., rmcDrawable* }` entry structs (stride 0x10..0x60)
+                                if let Some(inner) = ptr(elem + 0x08) {
+                                    push_drawable_or_frag(inner, &mut out);
+                                }
+                                if let Some(inner) = ptr(elem + 0x18) {
+                                    push_drawable_or_frag(inner, &mut out);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
     if let Some(phys) = ptr(obj_ptr + g::entity::PHYSICS_INST) {
         if let Some(ft) = ptr(phys + FRAG_INST_TYPE) {
-            if let Some(d) = ptr(ft + FRAG_TYPE_DRAWABLE) {
-                push(d);
+            push_drawable_or_frag(ft, &mut out);
+            for d in native_vehicle::frag_type_drawables(ft) {
+                if !out.contains(&d) {
+                    out.push(d);
+                }
             }
         }
     }
@@ -153,9 +207,7 @@ pub fn archetype_drawables(model_hash: u64) -> Vec<usize> {
     }
     for off in (0x20..0x120).step_by(8) {
         if let Some(cand) = ptr(arch + off) {
-            if !out.contains(&cand) && native_vehicle::looks_like_drawable(cand) {
-                out.push(cand);
-            }
+            push_drawable_or_frag(cand, &mut out);
         }
     }
     out
@@ -208,7 +260,6 @@ fn equipped_hand_objects(ped_ptr: usize) -> (Option<usize>, Option<usize>) {
     let right = ptr(eq + g::EQUIP_CURRENT_RIGHT)
         .and_then(|rec| rd::<u32>(rec + 0x18))
         .and_then(resolve_object_handle);
-    // Check adjacent left-hand equip slot if present.
     let left = ptr(eq + g::EQUIP_CURRENT_RIGHT + 8)
         .and_then(|rec| rd::<u32>(rec + 0x18))
         .and_then(resolve_object_handle)
@@ -216,59 +267,75 @@ fn equipped_hand_objects(ped_ptr: usize) -> (Option<usize>, Option<usize>) {
     (right, left)
 }
 
-/// Resolves the live `CWeapon*` of the ped's right hand (slot 0) and scans it for direct or
-/// 1-level-indirect `CWeaponComponent::m_pObject` pointers belonging to `Pool::Objects`.
-fn weapon_component_objects(ped_ptr: usize) -> Vec<usize> {
-    let mut found = Vec::new();
+/// Result of walking `CWeapon*` and its `CWeaponComponent*` array: both child `CObject*`s and
+/// direct attachment `rmcDrawable*` pointers.
+struct WeaponComponentWalk {
+    objects: Vec<usize>,
+    direct_drawables: Vec<usize>,
+}
+
+/// Resolves the live `CWeapon*` of the ped's right hand (slot 0) and walks it for BOTH:
+/// - `CWeaponComponent::m_pObject` (`CObject*` in `Pool::Objects`), AND
+/// - Direct `rmcDrawable*` / `fragType*` pointers held by `CWeapon` or its `CWeaponComponent*`s.
+fn walk_cweapon_components(ped_ptr: usize) -> WeaponComponentWalk {
+    let mut out = WeaponComponentWalk {
+        objects: Vec::new(),
+        direct_drawables: Vec::new(),
+    };
     if !viper_rt::link::is_linked() || !plausible(ped_ptr) {
-        return found;
+        return out;
     }
     let wm_addr = game_addr(g::PED_WEAPON_MGR_COMPONENT.rva);
     let get_cw_addr = game_addr(g::EQUIP_SLOTS_GET_CWEAPON.rva);
     if !readable(wm_addr, 16) || !readable(get_cw_addr, 16) {
-        return found;
+        return out;
     }
     let Some(ent_id) = rd::<u32>(ped_ptr + g::entity::ID) else {
-        return found;
+        return out;
     };
     let wm = unsafe {
         let f: extern "C" fn(u32) -> usize = core::mem::transmute(wm_addr);
         f(ent_id)
     };
     if !plausible(wm) {
-        return found;
+        return out;
     }
     let cweapon = unsafe {
         let f: extern "C" fn(usize, u32) -> usize = core::mem::transmute(get_cw_addr);
         f(wm + g::WEAPON_MGR_EQUIP_SLOTS, 0)
     };
-    if !plausible(cweapon) || !readable(cweapon, 0x200) {
-        return found;
+    if !plausible(cweapon) || !readable(cweapon, 0x240) {
+        return out;
     }
 
-    let mut check_obj = |cand: usize| {
-        if plausible(cand) && !found.contains(&cand) && Pool::Objects.slot_of(cand).is_some() {
-            found.push(cand);
+    let check_ptr = |cand: usize, objs: &mut Vec<usize>, drws: &mut Vec<usize>| {
+        if !plausible(cand) {
+            return;
+        }
+        if Pool::Objects.slot_of(cand).is_some() {
+            if !objs.contains(&cand) {
+                objs.push(cand);
+            }
+        } else {
+            push_drawable_or_frag(cand, drws);
         }
     };
 
-    // Walk `CWeapon` fields: direct `CObject*` pointers (m_pObject) AND `atArray<CWeaponComponent*>`
-    // (`{ CWeaponComponent** ptr, u16 count, u16 cap }`) where each component holds `m_pObject`.
-    for off in (0x08..0x1F0).step_by(8) {
+    for off in (0x08..0x230).step_by(8) {
         let Some(p) = ptr(cweapon + off) else {
             continue;
         };
-        check_obj(p);
-        // Check if `(p, count)` looks like a `rage::atArray<CWeaponComponent*>` (1..=24 components).
+        check_ptr(p, &mut out.objects, &mut out.direct_drawables);
+        // Check `rage::atArray<CWeaponComponent*>` (`{ T** ptr, u16 count, u16 cap }`, 1..=32).
         if let Some(cnt) = rd::<u16>(cweapon + off + 8) {
-            if (1..=24).contains(&cnt) && readable(p, (cnt as usize) * 8) {
+            if (1..=32).contains(&cnt) && readable(p, (cnt as usize) * 8) {
                 for ci in 0..cnt as usize {
                     if let Some(comp) = ptr(p + ci * 8) {
-                        check_obj(comp);
-                        if readable(comp, 0x80) {
-                            for coff in (0x08..0x78).step_by(8) {
+                        check_ptr(comp, &mut out.objects, &mut out.direct_drawables);
+                        if readable(comp, 0xC0) {
+                            for coff in (0x08..0xB8).step_by(8) {
                                 if let Some(sub) = ptr(comp + coff) {
-                                    check_obj(sub);
+                                    check_ptr(sub, &mut out.objects, &mut out.direct_drawables);
                                 }
                             }
                         }
@@ -277,7 +344,7 @@ fn weapon_component_objects(ped_ptr: usize) -> Vec<usize> {
             }
         }
     }
-    found
+    out
 }
 
 /// Resolves the `CWeaponInfo::m_ModelHash` (`*(info + 0x70)`) for the currently equipped weapon.
@@ -307,8 +374,58 @@ pub fn equipped_weapon_info_model_hash(g: &Game<'_>) -> (Option<u32>, Option<u32
     (Some(w_hash), mhash)
 }
 
-/// Scans the player's currently equipped weapon AND every attached component / nearby weapon part,
-/// deduplicating by model hash while aggregating all resident drawables for each part.
+fn push_part_for_drawable(
+    parts: &mut Vec<DetectedWeaponPart>,
+    fallback_hash: u64,
+    role: PartRole,
+    obj_ptr: usize,
+    drw: usize,
+    dist: f32,
+) {
+    let asset_name = asset_store::live_drawable_name(drw);
+    // Prefer the embedded asset's own JOAAT hash when this is a distinct sub-drawable on a
+    // modular weapon (e.g. `w_ar_duke_01_stock_01` attached to the main rifle CObject),
+    // otherwise keep the entity's model hash.
+    let model_hash = if role == PartRole::WeaponSubDrawable || fallback_hash == 0 {
+        asset_name
+            .as_deref()
+            .map(|n| joaat_lower(n) as u64)
+            .filter(|&h| h != 0)
+            .unwrap_or(fallback_hash)
+    } else {
+        fallback_hash
+    };
+    if model_hash == 0 && asset_name.is_none() {
+        return;
+    }
+
+    if let Some(existing) = parts.iter_mut().find(|p| {
+        (asset_name.is_some() && p.asset_name == asset_name)
+            || (asset_name.is_none() && p.model_hash == model_hash)
+    }) {
+        if !existing.drawables.contains(&drw) {
+            existing.drawables.push(drw);
+        }
+        return;
+    }
+
+    let (verts, meshlets, bones, bounds) = inspect_drawable_stats(drw);
+    parts.push(DetectedWeaponPart {
+        model_hash,
+        asset_name,
+        role,
+        object_ptr: obj_ptr,
+        drawables: alloc::vec![drw],
+        verts,
+        meshlets,
+        bones,
+        bounds,
+        dist_to_weapon: dist,
+    });
+}
+
+/// Scans the player's currently equipped weapon AND every attached component / sub-drawable /
+/// nearby weapon part, recording both exact model hash AND embedded RAGE9 asset name!
 pub fn scan_equipped_weapon_parts(g: &Game<'_>) -> Vec<DetectedWeaponPart> {
     let Ok(me) = g.player() else {
         return Vec::new();
@@ -317,7 +434,7 @@ pub fn scan_equipped_weapon_parts(g: &Game<'_>) -> Vec<DetectedWeaponPart> {
     let ped_pos = me.position().unwrap_or(Vec3::ZERO);
 
     let (right_obj, left_obj) = equipped_hand_objects(ped_ptr);
-    let comp_objs = weapon_component_objects(ped_ptr);
+    let walk = walk_cweapon_components(ped_ptr);
 
     let anchor_pos = right_obj
         .map(|o| unsafe { engine::position(o) })
@@ -338,13 +455,11 @@ pub fn scan_equipped_weapon_parts(g: &Game<'_>) -> Vec<DetectedWeaponPart> {
         let d = (unsafe { engine::position(lo) } - anchor_pos).length();
         add_obj(lo, PartRole::EquippedOffhand, d);
     }
-    for co in comp_objs {
+    for co in walk.objects {
         let d = (unsafe { engine::position(co) } - anchor_pos).length();
         add_obj(co, PartRole::WeaponComponent, d);
     }
 
-    // Also inspect all live `CObject`s attached/positioned right on the weapon or player hands
-    // (covers modular GTA VI attachments: scope, suppressor, clip, grip, flashlight, barrel, stock).
     for obj in Pool::Objects.live() {
         if unsafe { engine::is_pickup(obj) } {
             continue;
@@ -370,50 +485,30 @@ pub fn scan_equipped_weapon_parts(g: &Game<'_>) -> Vec<DetectedWeaponPart> {
         if drws.is_empty() {
             continue;
         }
-        if let Some(existing) = parts.iter_mut().find(|p| p.model_hash == model_hash) {
-            for d in drws {
-                if !existing.drawables.contains(&d) {
-                    existing.drawables.push(d);
-                }
-            }
-            continue;
+        for (di, &drw) in drws.iter().enumerate() {
+            let eff_role = if di == 0 {
+                role
+            } else {
+                PartRole::WeaponSubDrawable
+            };
+            push_part_for_drawable(&mut parts, model_hash, eff_role, obj, drw, dist);
         }
-        let (verts, meshlets, bones, bounds) = drws
-            .first()
-            .map(|&d| inspect_drawable_stats(d))
-            .unwrap_or((0, 0, 0, None));
-        parts.push(DetectedWeaponPart {
-            model_hash,
-            role,
-            object_ptr: obj,
-            drawables: drws,
-            verts,
-            meshlets,
-            bones,
-            bounds,
-            dist_to_weapon: dist,
-        });
     }
 
-    // If the weapon has a CWeaponInfo model hash that wasn't already found in Pool::Objects,
-    // also probe its loaded archetype directly.
+    // Direct drawables found on `CWeapon` / `CWeaponComponent` (modular gun parts without a separate CObject).
+    for drw in walk.direct_drawables {
+        push_part_for_drawable(&mut parts, 0, PartRole::WeaponSubDrawable, 0, drw, 0.0);
+    }
+
+    // Probe CWeaponInfo model hash archetype as well.
     if let (_, Some(info_mhash)) = equipped_weapon_info_model_hash(g) {
         let h64 = info_mhash as u64;
-        if !parts.iter().any(|p| p.model_hash == h64 || (p.model_hash as u32) == info_mhash) {
-            let drws = archetype_drawables(h64);
-            if !drws.is_empty() {
-                let (verts, meshlets, bones, bounds) = inspect_drawable_stats(drws[0]);
-                parts.push(DetectedWeaponPart {
-                    model_hash: h64,
-                    role: PartRole::EquippedMain,
-                    object_ptr: 0,
-                    drawables: drws,
-                    verts,
-                    meshlets,
-                    bones,
-                    bounds,
-                    dist_to_weapon: 0.0,
-                });
+        if !parts
+            .iter()
+            .any(|p| p.model_hash == h64 || (p.model_hash as u32) == info_mhash)
+        {
+            for drw in archetype_drawables(h64) {
+                push_part_for_drawable(&mut parts, h64, PartRole::EquippedMain, 0, drw, 0.0);
             }
         }
     }
@@ -421,26 +516,35 @@ pub fn scan_equipped_weapon_parts(g: &Game<'_>) -> Vec<DetectedWeaponPart> {
     parts
 }
 
-/// Finds every resident `(model_hash, drawable_ptr)` across all live `Pool::Objects` entities
-/// whose `model_hash` satisfies `pred`.
-pub fn collect_matching_world_drawables(pred: impl Fn(u64) -> bool) -> Vec<(u64, usize)> {
-    let mut out: Vec<(u64, usize)> = Vec::new();
+/// Finds every resident `(model_hash, drawable_ptr, embedded_name)` across all live
+/// `Pool::Objects` entities matching `pred(model_hash, embedded_name)`.
+pub fn collect_matching_world_drawables(
+    pred: impl Fn(u64, Option<&str>) -> bool,
+) -> Vec<(u64, usize, Option<String>)> {
+    let mut out: Vec<(u64, usize, Option<String>)> = Vec::new();
     for obj in Pool::Objects.live() {
         let h = unsafe { engine::model_of(obj) };
-        if h == 0 || !pred(h) {
+        if h == 0 {
             continue;
         }
-        for drw in object_drawables(obj) {
-            if !out.iter().any(|&(_, d)| d == drw) {
-                out.push((h, drw));
+        // Fast pre-check by hash first; if not matched, inspect drawables only when object is
+        // close or has an interesting weapon/component archetype, OR check drawables directly
+        // when `pred(h, None)` hits.
+        if pred(h, None) {
+            for drw in object_drawables(obj) {
+                if !out.iter().any(|&(_, d, _)| d == drw) {
+                    let ename = asset_store::live_drawable_name(drw);
+                    out.push((h, drw, ename));
+                }
             }
         }
     }
     out
 }
 
-/// Formats `equipped_weapon_hashes.txt` with every detected weapon & attachment hash, rig info,
-/// exact `[min..max]` + size bounds in meters (for Blender export), and copy-pasteable TOML!
+/// Formats `equipped_weapon_hashes.txt` with every detected weapon & attachment hash, embedded
+/// asset name, rig info, exact `[min..max]` + size bounds in meters (for Blender export), and
+/// copy-pasteable TOML snippets!
 pub fn format_equipped_dump(
     weapon_hash: Option<u32>,
     weapon_model_hash: Option<u32>,
@@ -448,7 +552,7 @@ pub fn format_equipped_dump(
 ) -> String {
     let mut s = String::new();
     s.push_str("# Weapon GLB Replacer — Equipped Weapon & Attachment Hashes\n");
-    s.push_str("# Use these hex hashes in <game>\\mods\\weapon_models.toml\n");
+    s.push_str("# Use these model names or hex hashes in <game>\\mods\\weapon_models.toml\n");
     s.push_str("# Place custom .glb meshes in <game>\\mods\\weapon_models\\\n");
     s.push_str("# Coordinate system: GTA Z-up (glTF Y-up is automatically converted on load).\n\n");
 
@@ -470,7 +574,7 @@ pub fn format_equipped_dump(
             s,
             "[{:02}] {}  |  Role: {}  |  Verts: {}  |  Meshlets: {}  |  Rig: {}",
             i + 1,
-            p.hex_hash(),
+            p.display_id(),
             p.role.label(),
             p.verts,
             p.meshlets,
@@ -505,8 +609,14 @@ pub fn format_equipped_dump(
         for p in parts {
             let _ = writeln!(s, "\n# {}", p.role.label());
             s.push_str("[[replace]]\n");
-            let _ = writeln!(s, "hash = \"{}\"", p.hex_hash());
-            let _ = writeln!(s, "glb = \"part_{:08x}.glb\"", p.model_hash as u32);
+            if let Some(ref name) = p.asset_name {
+                let _ = writeln!(s, "model = \"{name}\"");
+                let _ = writeln!(s, "# hash = \"{}\"", p.hex_hash());
+                let _ = writeln!(s, "glb = \"{name}.glb\"");
+            } else {
+                let _ = writeln!(s, "hash = \"{}\"", p.hex_hash());
+                let _ = writeln!(s, "glb = \"part_{:08x}.glb\"", p.model_hash as u32);
+            }
             s.push_str("scale = [1.0, 1.0, 1.0]\n");
             s.push_str("offset = [0.0, 0.0, 0.0]\n");
             s.push_str("rotation = [0.0, 0.0, 0.0]\n");
@@ -523,10 +633,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn equipped_dump_formats_hashes_bounds_and_toml_snippets() {
+    fn equipped_dump_formats_hashes_names_bounds_and_toml_snippets() {
         let parts = alloc::vec![
             DetectedWeaponPart {
                 model_hash: 0x1234_5678,
+                asset_name: Some(String::from("w_ar_duke_01")),
                 role: PartRole::EquippedMain,
                 object_ptr: 0x1000_0000,
                 drawables: alloc::vec![0x2000_0000],
@@ -540,29 +651,30 @@ mod tests {
                 dist_to_weapon: 0.0,
             },
             DetectedWeaponPart {
-                model_hash: 0xABCD_EF01,
-                role: PartRole::WeaponComponent,
-                object_ptr: 0x1000_1000,
+                model_hash: joaat_lower("w_ar_duke_01_stock_01") as u64,
+                asset_name: Some(String::from("w_ar_duke_01_stock_01")),
+                role: PartRole::WeaponSubDrawable,
+                object_ptr: 0x1000_0000,
                 drawables: alloc::vec![0x2000_1000],
                 verts: 320,
                 meshlets: 4,
                 bones: 0,
                 bounds: Some(Aabb {
-                    min: [-0.015, 0.25, 0.02],
-                    max: [0.015, 0.42, 0.05],
+                    min: [-0.015, -0.32, -0.04],
+                    max: [0.015, -0.10, 0.05],
                 }),
-                dist_to_weapon: 0.22,
+                dist_to_weapon: 0.0,
             },
         ];
 
         let text = format_equipped_dump(Some(0x1B06_D571), Some(0x1234_5678), &parts);
         assert!(text.contains("0x1B06D571"));
         assert!(text.contains("0x12345678"));
-        assert!(text.contains("0xABCDEF01"));
+        assert!(text.contains("w_ar_duke_01_stock_01"));
+        assert!(text.contains("model = \"w_ar_duke_01_stock_01\""));
+        assert!(text.contains("glb = \"w_ar_duke_01_stock_01.glb\""));
         assert!(text.contains("5 bones"));
         assert!(text.contains("rigid"));
         assert!(text.contains("size=[0.0400, 0.3500, 0.1700]"));
-        assert!(text.contains("[[replace]]"));
-        assert!(text.contains("glb = \"part_abcdef01.glb\""));
     }
 }

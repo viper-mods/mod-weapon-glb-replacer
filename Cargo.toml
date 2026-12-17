@@ -1,7 +1,7 @@
 [package]
 name = "viper-weapon-glb-replacer"
 description = "Replace any in-game GTA VI weapon or weapon-part / attachment model (receiver, barrel, clip/mag, scope, suppressor, grip, flashlight) by hex hash or model name with a custom .glb 3D mesh, live in-game Scaleform transform editor (F7), multi-material PBR texture atlas, and clean original restore."
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
@@ -13,8 +13,8 @@ name = "viper_weapon_glb_replacer"
 crate-type = ["cdylib"]
 
 [dependencies]
-viper = { git = "https://github.com/viper-community/viper", rev = "4e6f1473ef2384a24f3f5149c839bb2c933d2428" }
-viper-rt = { git = "https://github.com/viper-community/viper", rev = "4e6f1473ef2384a24f3f5149c839bb2c933d2428" }
+viper = { path = "../../crates/viper" }
+viper-rt = { path = "../../crates/viper-rt" }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 zune-jpeg = { version = "0.5", default-features = false }
 

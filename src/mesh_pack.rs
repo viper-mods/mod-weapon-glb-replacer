@@ -970,9 +970,12 @@ pub fn install_weapon_drawable(
     }
 
     if plan.is_empty() {
+        let max_vb = all.iter().map(|e| e.3.vb_bytes).max().unwrap_or(0);
+        let max_md = all.iter().map(|e| e.3.md_bytes).max().unwrap_or(0);
         viper::log!(
-            "weapon-glb-replacer: drawable {drw:#x} host buffers too small for {} tris",
-            prep.tris.len()
+            "weapon-glb-replacer: drawable {drw:#x} host buffers too small for {} tris (geoms={}, max_vb={max_vb}B, max_md={max_md}B)",
+            prep.tris.len(),
+            all.len()
         );
         return None;
     }

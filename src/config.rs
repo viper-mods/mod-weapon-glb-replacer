@@ -41,12 +41,15 @@ pub enum HashTarget {
     Hash32(u32),
     /// Full 64-bit RAGE9 `atHash64` hash (upper 32 bits non-zero).
     Hash64(u64),
-    /// Model name string (e.g. `"w_at_pi_supp"`). Matched via `joaat_lower` and optional live `atHash64`.
+    /// Model name string (e.g. `"w_at_pi_supp"` or `"w_ar_duke_01_stock_01"`).
+    /// Matched via `joaat_lower`, all live `atHash64_Ns` keys, and embedded `.#dr`/`.#ft`/`.#dd` names.
     Name {
         name: String,
         joaat32: u32,
-        /// Optional live 64-bit hash resolved by GTA VI's `GetModelHashFromString`.
+        /// Optional live 64-bit hash resolved by GTA VI's `GetModelHashFromString` (ns 5).
         live64: Option<u64>,
+        /// All unique 64-bit keys resolved across GTA VI's `atHash64_Ns` namespaces (`0..16`).
+        all_keys: Vec<u64>,
     },
 }
 
@@ -89,11 +92,13 @@ impl HashTarget {
                 return Some(Self::Hash64(u));
             }
         }
-        let joaat32 = joaat_lower(s);
+        let stem = crate::asset_store::normalize_asset_stem(s);
+        let joaat32 = joaat_lower(&stem);
         Some(Self::Name {
-            name: s.to_string(),
+            name: stem,
             joaat32,
             live64: None,
+            all_keys: Vec::new(),
         })
     }
 
@@ -106,22 +111,111 @@ impl HashTarget {
         }
     }
 
-    /// Returns whether this target matches a live entity's 64-bit `archetype::MODEL_HASH`.
+    /// Returns whether this target matches a live entity's 64-bit `archetype::MODEL_HASH` or store key.
     pub fn matches(&self, live_hash: u64) -> bool {
+        self.matches_with_name(live_hash, None)
+    }
+
+    /// Returns whether this target matches a live drawable by its 64-bit hash/store key OR its
+    /// embedded RAGE9 resource name (e.g. `"w_ar_duke_01_stock_01"` / `"w_ar_duke_01_stock_01_hi"`).
+    pub fn matches_with_name(&self, live_hash: u64, embedded_name: Option<&str>) -> bool {
+        if let Some(ename) = embedded_name {
+            let norm = crate::asset_store::normalize_asset_stem(ename);
+            if !norm.is_empty() {
+                match self {
+                    Self::Name { name, .. } => {
+                        for cand in crate::asset_store::candidate_asset_names(name) {
+                            if cand.eq_ignore_ascii_case(&norm) {
+                                return true;
+                            }
+                        }
+                    }
+                    Self::Hash32(h) => {
+                        if joaat_lower(&norm) == *h {
+                            return true;
+                        }
+                    }
+                    Self::Hash64(_) => {}
+                }
+            }
+        }
         if live_hash == 0 {
             return false;
         }
         match self {
             Self::Hash32(h) => live_hash == (*h as u64) || (live_hash as u32) == *h,
             Self::Hash64(h) => live_hash == *h,
-            Self::Name { joaat32, live64, .. } => {
+            Self::Name {
+                joaat32,
+                live64,
+                all_keys,
+                ..
+            } => {
                 if let Some(h64) = *live64 {
                     if live_hash == h64 {
                         return true;
                     }
                 }
+                if all_keys.contains(&live_hash) {
+                    return true;
+                }
                 live_hash == (*joaat32 as u64) || (live_hash as u32) == *joaat32
             }
+        }
+    }
+
+    /// All 64-bit candidate keys to probe in `DrawableStore` / `FragmentStore` / `DwdStore` / `ARCHETYPE_MAP`.
+    pub fn candidate_keys(&self) -> Vec<u64> {
+        let mut out = Vec::new();
+        let mut push = |k: u64| {
+            if k != 0 && !out.contains(&k) {
+                out.push(k);
+            }
+        };
+        match self {
+            Self::Hash32(h) => push(*h as u64),
+            Self::Hash64(h) => push(*h),
+            Self::Name {
+                joaat32,
+                live64,
+                all_keys,
+                ..
+            } => {
+                if let Some(h) = *live64 {
+                    push(h);
+                }
+                for &k in all_keys {
+                    push(k);
+                }
+                push(*joaat32 as u64);
+            }
+        }
+        out
+    }
+
+    /// Optional 32-bit hash used for fallback matching against low 32 bits / JOAAT32.
+    pub fn match_u32(&self) -> Option<u32> {
+        match self {
+            Self::Hash32(h) => Some(*h),
+            Self::Hash64(_) => None,
+            Self::Name { joaat32, .. } => Some(*joaat32),
+        }
+    }
+
+    /// Expected lowercase asset stems (including `_hi` / `+hi`) for embedded resource-name matching.
+    pub fn expected_stems(&self) -> Vec<String> {
+        match self {
+            Self::Name { name, .. } => crate::asset_store::candidate_asset_names(name),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Stable canonical string key for deduplication and `[LIVE]`/`[WAIT]` UI tracking.
+    pub fn canonical_key(&self) -> String {
+        match self {
+            Self::Hash32(h) => format!("h32:{h:08x}"),
+            Self::Hash64(h) => format!("h64:{h:016x}"),
+            Self::Name { name, .. } => format!("name:{}", name.to_ascii_lowercase()),
         }
     }
 
@@ -276,18 +370,30 @@ impl WeaponModelsConfig {
         self.mappings.iter().find(|m| m.target.matches(live_hash))
     }
 
-    /// Finds or inserts a mutable mapping for `live_hash`.
+    /// Finds or inserts a mutable mapping matching `mapping.target`.
     pub fn upsert(&mut self, mapping: WeaponMapping) {
+        let key_str = mapping.target.canonical_key();
         let key = mapping.target.canonical_u64();
-        if let Some(existing) = self
-            .mappings
-            .iter_mut()
-            .find(|m| m.target.canonical_u64() == key || m.target.matches(key))
-        {
+        if let Some(existing) = self.mappings.iter_mut().find(|m| {
+            m.target.canonical_key() == key_str
+                || m.target.canonical_u64() == key
+                || m.target.matches(key)
+        }) {
             *existing = mapping;
         } else {
             self.mappings.push(mapping);
         }
+    }
+
+    /// Finds any mapping matching either `live_hash` or `embedded_name`.
+    pub fn find_any_with_name(
+        &self,
+        live_hash: u64,
+        embedded_name: Option<&str>,
+    ) -> Option<&WeaponMapping> {
+        self.mappings
+            .iter()
+            .find(|m| m.target.matches_with_name(live_hash, embedded_name))
     }
 
     /// Removes any mapping matching `live_hash`. Returns `true` if removed.
@@ -844,5 +950,31 @@ mod tests {
         let parsed = WeaponModelsConfig::parse(&tpl);
         assert!(parsed.enabled);
         assert!(parsed.mappings.is_empty());
+    }
+
+    #[test]
+    fn w_ar_duke_01_stock_01_resolves_name_extensions_hi_variants_and_hash64_keys() {
+        let mut target = HashTarget::parse("W_AR_Duke_01_Stock_01.ydr").unwrap();
+        let expected_j32 = joaat_lower("w_ar_duke_01_stock_01");
+        assert_eq!(target.hash32(), expected_j32);
+        assert_eq!(target.canonical_key(), "name:w_ar_duke_01_stock_01");
+
+        // Attach a simulated GTA VI atHash64_Ns key from DrawableStore
+        let store_key64: u64 = 0x5A12_9988_7766_5544;
+        if let HashTarget::Name { all_keys, .. } = &mut target {
+            all_keys.push(store_key64);
+        }
+
+        // Matches by exact 64-bit store key, 32-bit JOAAT, exact embedded name, AND _hi variant!
+        assert!(target.matches(store_key64));
+        assert!(target.matches(expected_j32 as u64));
+        assert!(target.matches_with_name(0, Some("w_ar_duke_01_stock_01")));
+        assert!(target.matches_with_name(0, Some("w_ar_duke_01_stock_01_hi")));
+        assert!(target.matches_with_name(0, Some("w_ar_duke_01_stock_01+hi")));
+        assert!(!target.matches_with_name(0, Some("w_ar_duke_01_barrel_01")));
+
+        // 32-bit hex hash target ALSO matches by embedded resource name!
+        let hex_target = HashTarget::Hash32(expected_j32);
+        assert!(hex_target.matches_with_name(0, Some("w_ar_duke_01_stock_01")));
     }
 }

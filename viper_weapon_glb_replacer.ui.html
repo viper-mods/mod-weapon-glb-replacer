@@ -1,0 +1,587 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Weapon GLB Replacer</title>
+<style>
+  :root {
+    --surface: rgba(255, 255, 255, 0.04);
+    --surface-hi: rgba(255, 255, 255, 0.075);
+    --input: rgba(10, 13, 22, 0.78);
+    --border: rgba(255, 255, 255, 0.10);
+    --border-hi: rgba(255, 255, 255, 0.22);
+    --text: #f4f6fb;
+    --text-dim: #9aa4bf;
+    --text-muted: #6e7896;
+    --pink: #ff3e8a;
+    --amber: #ff9a44;
+    --cyan: #22d3ee;
+    --green: #34d399;
+    --red: #fb7185;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: transparent;
+    color: var(--text);
+    font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.4;
+    padding: 2px;
+  }
+  .stack { display: flex; flex-direction: column; gap: 12px; }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 14px;
+  }
+
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .topbar-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .toggle-label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+  .toggle-label strong { font-size: 12.5px; font-weight: 600; }
+  .switch { position: relative; display: inline-flex; align-items: center; cursor: pointer; }
+  .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .track {
+    width: 36px; height: 20px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    border: 1px solid var(--border-hi);
+    position: relative;
+    transition: background 0.18s ease;
+  }
+  .thumb {
+    position: absolute; top: 2px; left: 2px;
+    width: 14px; height: 14px; border-radius: 50%;
+    background: #fff;
+    transition: transform 0.18s ease;
+  }
+  .switch input:checked + .track {
+    background: linear-gradient(135deg, var(--pink), var(--amber));
+    border-color: transparent;
+  }
+  .switch input:checked + .track .thumb { transform: translateX(16px); }
+
+  .hotkey-box {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; color: var(--text-dim);
+  }
+  .hotkey-box input {
+    width: 78px;
+    text-align: center;
+    font-weight: 600;
+    color: var(--cyan);
+  }
+
+  input[type="text"], input[type="number"] {
+    background: var(--input);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    color: var(--text);
+    padding: 5px 8px;
+    font-size: 12px;
+    font-family: inherit;
+    outline: none;
+    transition: border-color 0.15s ease;
+  }
+  input[type="text"]:focus, input[type="number"]:focus {
+    border-color: var(--cyan);
+  }
+  .mono { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+
+  .btn {
+    border: 1px solid var(--border-hi);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 6px 11px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    transition: all 0.15s ease;
+  }
+  .btn:hover { border-color: var(--cyan); background: rgba(34, 211, 238, 0.12); }
+  .btn-primary {
+    border: none;
+    background: linear-gradient(135deg, var(--pink), var(--amber));
+    color: #fff;
+  }
+  .btn-primary:hover { opacity: 0.92; background: linear-gradient(135deg, var(--pink), var(--amber)); }
+  .btn-danger { color: var(--red); border-color: rgba(251, 113, 133, 0.35); }
+  .btn-danger:hover { background: rgba(251, 113, 133, 0.15); border-color: var(--red); }
+
+  .guide {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 10px;
+  }
+  .guide-item {
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 9px 11px;
+  }
+  .guide-item h4 { font-size: 11.5px; color: var(--amber); margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .guide-item p { font-size: 11.5px; color: var(--text-dim); }
+  .guide-item code { color: var(--cyan); font-size: 11px; }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+    gap: 8px;
+  }
+  .section-head h3 { font-size: 13px; font-weight: 700; }
+  .hint { font-size: 11.5px; color: var(--text-dim); }
+
+  .mappings { display: flex; flex-direction: column; gap: 10px; }
+  .mapping-card {
+    background: rgba(12, 15, 25, 0.55);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .mapping-card.disabled { opacity: 0.6; }
+  .row-top {
+    display: grid;
+    grid-template-columns: minmax(150px, 1.2fr) minmax(150px, 1.3fr) minmax(110px, 0.9fr) auto;
+    gap: 8px;
+    align-items: end;
+  }
+  .row-xform {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 8px;
+  }
+  .field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .field label { font-size: 10.5px; color: var(--text-dim); font-weight: 600; display: flex; justify-content: space-between; }
+  .hash-badge { color: var(--cyan); font-family: ui-monospace, Consolas, monospace; font-weight: 600; }
+
+  .vec3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+  .vec3 input { width: 100%; min-width: 0; padding: 4px 5px; font-size: 11.5px; }
+
+  .flags-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding-top: 2px;
+  }
+  .checks { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .check { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-dim); cursor: pointer; }
+  .check input { accent-color: var(--pink); cursor: pointer; }
+
+  .empty {
+    text-align: center;
+    padding: 22px 12px;
+    color: var(--text-dim);
+    border: 1px dashed var(--border-hi);
+    border-radius: 10px;
+    font-size: 12px;
+  }
+  .status {
+    font-size: 11.5px;
+    color: var(--green);
+    min-height: 16px;
+  }
+</style>
+</head>
+<body>
+<div class="stack">
+  <div class="card topbar">
+    <div class="topbar-left">
+      <label class="toggle-label">
+        <span class="switch">
+          <input type="checkbox" id="enabledToggle" checked />
+          <span class="track"><span class="thumb"></span></span>
+        </span>
+        <strong>Weapon GLB Replacer</strong>
+      </label>
+      <div class="hotkey-box">
+        <span>Menu Hotkey:</span>
+        <input type="text" id="hotkeyInput" value="F7" maxlength="24" class="mono" />
+      </div>
+    </div>
+    <div class="topbar-right">
+      <button class="btn" id="copyTomlBtn" type="button">Copy weapon_models.toml</button>
+      <button class="btn btn-primary" id="saveBtn" type="button">Save Changes</button>
+    </div>
+  </div>
+
+  <div class="card guide">
+    <div class="guide-item">
+      <h4>1. Drop Custom .glb Files</h4>
+      <p>Place any weapon or attachment mesh in <code class="mono">&lt;game&gt;\mods\weapon_models\</code> (e.g. <code class="mono">my_suppressor.glb</code>).</p>
+    </div>
+    <div class="guide-item">
+      <h4>2. Find Exact Part Hashes</h4>
+      <p>Hold a gun in-game, press <code class="mono" id="hotkeyGuide">F7</code>, and inspect every part or click <strong>Dump Equipped Weapon Hashes</strong> to write <code class="mono">equipped_weapon_hashes.txt</code> with Blender bounds in meters.</p>
+    </div>
+    <div class="guide-item">
+      <h4>3. Map &amp; Tune Live</h4>
+      <p>Add mappings below or edit <code class="mono">&lt;game&gt;\mods\weapon_models.toml</code>. Scale, Offset, and Rotation also tune live in-game with instant GPU refresh.</p>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="section-head">
+      <div>
+        <h3>Hash / Model Name &rarr; .glb Mappings</h3>
+        <div class="hint">Enter a hex hash (<span class="mono">0x12345678</span>) or model name (<span class="mono">w_at_pi_supp</span> — auto-hashed with GTA JOAAT32).</div>
+      </div>
+      <button class="btn" id="addBtn" type="button">+ Add Mapping</button>
+    </div>
+
+    <div id="mappingsList" class="mappings"></div>
+    <div id="statusMsg" class="status" style="margin-top:8px;"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  let state = {
+    enabled: true,
+    hotkey: "F7",
+    mappings: [],
+  };
+
+  function joaatLower(str) {
+    let h = 0 >>> 0;
+    const s = (str || "").trim().toLowerCase();
+    for (let i = 0; i < s.length; i++) {
+      h = (h + (s.charCodeAt(i) & 0xff)) >>> 0;
+      h = (h + (h << 10)) >>> 0;
+      h = (h ^ (h >>> 6)) >>> 0;
+    }
+    h = (h + (h << 3)) >>> 0;
+    h = (h ^ (h >>> 11)) >>> 0;
+    h = (h + (h << 15)) >>> 0;
+    return h >>> 0;
+  }
+
+  function hashPreview(target) {
+    const t = (target || "").trim();
+    if (!t) return "—";
+    if (/^0x[0-9a-fA-F_]{1,16}$/.test(t)) return t.toUpperCase();
+    return "0x" + joaatLower(t).toString(16).toUpperCase().padStart(8, "0");
+  }
+
+  function parseCsv3(s, fallback) {
+    if (!s) return fallback.slice();
+    const parts = s.split(",").map(v => parseFloat(v.trim()));
+    if (parts.length === 3 && parts.every(Number.isFinite)) return parts;
+    if (parts.length === 1 && Number.isFinite(parts[0])) return [parts[0], parts[0], parts[0]];
+    return fallback.slice();
+  }
+
+  function parseCompact(raw) {
+    const p = String(raw || "").split("|");
+    if (p.length < 2) return null;
+    return {
+      target: p[0].trim(),
+      glb: p[1].trim(),
+      scale: parseCsv3(p[2], [1, 1, 1]),
+      offset: parseCsv3(p[3], [0, 0, 0]),
+      rotation: parseCsv3(p[4], [0, 0, 0]),
+      flip_winding: p[5] === "1" || p[5] === "true",
+      auto_align: p[6] === "1" || p[6] === "true",
+      enabled: p[7] === undefined ? true : (p[7] === "1" || p[7] === "true"),
+      label: (p[8] || "").trim(),
+    };
+  }
+
+  function toCompact(m) {
+    return [
+      m.target.trim(),
+      m.glb.trim(),
+      m.scale.join(","),
+      m.offset.join(","),
+      m.rotation.join(","),
+      m.flip_winding ? "1" : "0",
+      m.auto_align ? "1" : "0",
+      m.enabled ? "1" : "0",
+      (m.label || "").replace(/\|/g, " "),
+    ].join("|");
+  }
+
+  function buildWeaponModelsToml() {
+    const lines = [
+      "# Weapon GLB Replacer — weapon_models.toml",
+      "# Place .glb files in <game>\\mods\\weapon_models\\",
+      "",
+      "enabled = " + (state.enabled ? "true" : "false"),
+    ];
+    for (const m of state.mappings) {
+      if (!m.target.trim() || !m.glb.trim()) continue;
+      lines.push("", "[[replace]]");
+      const t = m.target.trim();
+      if (/^0x[0-9a-fA-F_]+$/.test(t)) {
+        lines.push('hash = "' + t + '"');
+      } else {
+        lines.push('model = "' + t.replace(/"/g, '\\"') + '"');
+      }
+      lines.push('glb = "' + m.glb.trim().replace(/"/g, '\\"') + '"');
+      if (m.label && m.label.trim()) {
+        lines.push('label = "' + m.label.trim().replace(/"/g, '\\"') + '"');
+      }
+      lines.push("scale = [" + m.scale.join(", ") + "]");
+      lines.push("offset = [" + m.offset.join(", ") + "]");
+      lines.push("rotation = [" + m.rotation.join(", ") + "]");
+      lines.push("flip_winding = " + (m.flip_winding ? "true" : "false"));
+      if (m.auto_align) lines.push("auto_align = true");
+      lines.push("enabled = " + (m.enabled ? "true" : "false"));
+    }
+    return lines.join("\n") + "\n";
+  }
+
+  function setStatus(msg, isErr) {
+    const el = document.getElementById("statusMsg");
+    el.textContent = msg;
+    el.style.color = isErr ? "var(--red)" : "var(--green)";
+  }
+
+  function render() {
+    document.getElementById("enabledToggle").checked = state.enabled;
+    document.getElementById("hotkeyInput").value = state.hotkey;
+    document.getElementById("hotkeyGuide").textContent = state.hotkey || "F7";
+
+    const list = document.getElementById("mappingsList");
+    list.innerHTML = "";
+
+    if (state.mappings.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "No mappings added here yet. Click \"+ Add Mapping\" above or assign models live in-game with F7.";
+      list.appendChild(empty);
+      return;
+    }
+
+    state.mappings.forEach((m, idx) => {
+      const card = document.createElement("div");
+      card.className = "mapping-card" + (m.enabled ? "" : " disabled");
+
+      const top = document.createElement("div");
+      top.className = "row-top";
+
+      // Target Hash / Model Name
+      const fTarget = document.createElement("div");
+      fTarget.className = "field";
+      const lTarget = document.createElement("label");
+      lTarget.innerHTML = '<span>Hash or Model Name</span><span class="hash-badge">' + hashPreview(m.target) + "</span>";
+      const iTarget = document.createElement("input");
+      iTarget.type = "text";
+      iTarget.className = "mono";
+      iTarget.placeholder = "0x12345678 or w_at_pi_supp";
+      iTarget.value = m.target;
+      iTarget.addEventListener("input", () => {
+        m.target = iTarget.value;
+        lTarget.querySelector(".hash-badge").textContent = hashPreview(m.target);
+      });
+      fTarget.append(lTarget, iTarget);
+
+      // GLB File
+      const fGlb = document.createElement("div");
+      fGlb.className = "field";
+      const lGlb = document.createElement("label");
+      lGlb.textContent = "GLB File (in mods\\weapon_models\\)";
+      const iGlb = document.createElement("input");
+      iGlb.type = "text";
+      iGlb.placeholder = "my_suppressor.glb";
+      iGlb.value = m.glb;
+      iGlb.addEventListener("input", () => { m.glb = iGlb.value; });
+      fGlb.append(lGlb, iGlb);
+
+      // Label
+      const fLabel = document.createElement("div");
+      fLabel.className = "field";
+      const lLabel = document.createElement("label");
+      lLabel.textContent = "Label (optional)";
+      const iLabel = document.createElement("input");
+      iLabel.type = "text";
+      iLabel.placeholder = "Suppressor";
+      iLabel.value = m.label || "";
+      iLabel.addEventListener("input", () => { m.label = iLabel.value; });
+      fLabel.append(lLabel, iLabel);
+
+      // Delete
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-danger";
+      delBtn.textContent = "Remove";
+      delBtn.addEventListener("click", () => {
+        state.mappings.splice(idx, 1);
+        render();
+      });
+
+      top.append(fTarget, fGlb, fLabel, delBtn);
+
+      // Transform row
+      const xform = document.createElement("div");
+      xform.className = "row-xform";
+
+      function makeVecField(title, arr, step) {
+        const f = document.createElement("div");
+        f.className = "field";
+        const l = document.createElement("label");
+        l.textContent = title;
+        const g = document.createElement("div");
+        g.className = "vec3";
+        ["X", "Y", "Z"].forEach((axis, ai) => {
+          const inp = document.createElement("input");
+          inp.type = "number";
+          inp.step = String(step);
+          inp.value = String(arr[ai]);
+          inp.title = title + " " + axis;
+          inp.addEventListener("input", () => {
+            const v = parseFloat(inp.value);
+            if (Number.isFinite(v)) arr[ai] = v;
+          });
+          g.appendChild(inp);
+        });
+        f.append(l, g);
+        return f;
+      }
+
+      xform.append(
+        makeVecField("Scale [X, Y, Z]", m.scale, 0.05),
+        makeVecField("Offset meters [X, Y, Z]", m.offset, 0.01),
+        makeVecField("Rotation deg [X, Y, Z]", m.rotation, 5)
+      );
+
+      // Flags row
+      const flags = document.createElement("div");
+      flags.className = "flags-row";
+      const checks = document.createElement("div");
+      checks.className = "checks";
+
+      function makeCheck(label, checked, onChange) {
+        const l = document.createElement("label");
+        l.className = "check";
+        const c = document.createElement("input");
+        c.type = "checkbox";
+        c.checked = checked;
+        c.addEventListener("change", () => onChange(c.checked));
+        const s = document.createElement("span");
+        s.textContent = label;
+        l.append(c, s);
+        return l;
+      }
+
+      checks.append(
+        makeCheck("Enabled", m.enabled, v => { m.enabled = v; card.classList.toggle("disabled", !v); }),
+        makeCheck("Flip Winding", m.flip_winding, v => { m.flip_winding = v; }),
+        makeCheck("Auto-Align Bounds", m.auto_align, v => { m.auto_align = v; })
+      );
+      flags.appendChild(checks);
+
+      card.append(top, xform, flags);
+      list.appendChild(card);
+    });
+  }
+
+  function loadFromParsed(parsed) {
+    const keys = (parsed && parsed.keys) || {};
+    const mod = (parsed && parsed.mod) || {};
+    state.hotkey = keys.menu ? String(keys.menu) : "F7";
+    state.enabled = mod.enabled === undefined ? true : String(mod.enabled) !== "false";
+    const list = [];
+    for (let i = 0; i < 64; i++) {
+      const k = "mapping_" + i;
+      if (mod[k]) {
+        const parsedEntry = parseCompact(mod[k]);
+        if (parsedEntry) list.push(parsedEntry);
+      }
+    }
+    state.mappings = list;
+    render();
+  }
+
+  async function saveToLauncher() {
+    const modObj = { enabled: state.enabled };
+    let idx = 0;
+    for (const m of state.mappings) {
+      if (!m.target.trim() || !m.glb.trim()) continue;
+      modObj["mapping_" + idx] = toCompact(m);
+      idx++;
+    }
+    const payload = {
+      keys: { menu: (state.hotkey || "F7").trim() },
+      mod: modObj,
+    };
+    if (window.viperMod && typeof window.viperMod.saveParsed === "function") {
+      await window.viperMod.saveParsed(payload);
+      setStatus("Saved settings (" + idx + " mapping(s)). Reload in-game with F7 -> Reload Config.");
+    } else {
+      setStatus("Preview mode: settings serialized (" + idx + " mapping(s)).");
+    }
+  }
+
+  document.getElementById("enabledToggle").addEventListener("change", e => {
+    state.enabled = e.target.checked;
+  });
+  document.getElementById("hotkeyInput").addEventListener("input", e => {
+    state.hotkey = e.target.value;
+    document.getElementById("hotkeyGuide").textContent = state.hotkey || "F7";
+  });
+  document.getElementById("addBtn").addEventListener("click", () => {
+    state.mappings.push({
+      target: "",
+      glb: "",
+      label: "",
+      scale: [1, 1, 1],
+      offset: [0, 0, 0],
+      rotation: [0, 0, 0],
+      flip_winding: false,
+      auto_align: false,
+      enabled: true,
+    });
+    render();
+  });
+  document.getElementById("saveBtn").addEventListener("click", () => {
+    saveToLauncher().catch(err => setStatus("Save failed: " + err, true));
+  });
+  document.getElementById("copyTomlBtn").addEventListener("click", () => {
+    const toml = buildWeaponModelsToml();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(toml).then(
+        () => setStatus("Copied weapon_models.toml snippet to clipboard!"),
+        () => setStatus("Clipboard blocked — save directly via Save Changes.", true)
+      );
+    } else {
+      setStatus("Clipboard unavailable — save directly via Save Changes.", true);
+    }
+  });
+
+  if (window.viperMod) {
+    if (typeof window.viperMod.onConfig === "function") {
+      window.viperMod.onConfig(() => {
+        window.viperMod.getParsed().then(loadFromParsed).catch(() => {});
+      });
+    }
+    if (typeof window.viperMod.getParsed === "function") {
+      window.viperMod.getParsed().then(loadFromParsed).catch(() => render());
+    } else {
+      render();
+    }
+  } else {
+    render();
+  }
+})();
+</script>
+</body>
+</html>

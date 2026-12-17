@@ -141,13 +141,18 @@ impl WeaponMenu {
         }
 
         for (idx, part) in eng.last_scan.iter().enumerate() {
-            let hex = part.hex_hash();
+            let id_label = part.display_id();
             let role = part.role.label();
-            let existing = eng.config.find_any(part.model_hash);
-            let is_live = eng.is_hash_active(part.model_hash);
+            let existing = eng
+                .config
+                .find_any_with_name(part.model_hash, part.asset_name.as_deref());
+            let is_live = eng.is_part_active(part.model_hash, part.asset_name.as_deref());
 
-            let search_hay = format!("{hex} {role} {}", existing.map(|m| m.glb.as_str()).unwrap_or(""))
-                .to_ascii_lowercase();
+            let search_hay = format!(
+                "{id_label} {role} {}",
+                existing.map(|m| m.glb.as_str()).unwrap_or("")
+            )
+            .to_ascii_lowercase();
             if !filter.is_empty() && !search_hay.contains(&filter) {
                 continue;
             }
@@ -172,7 +177,7 @@ impl WeaponMenu {
                 None => String::new(),
             };
             rows.push(
-                Row::submenu(format!("{prefix}{hex} — {role}"))
+                Row::submenu(format!("{prefix}{id_label} — {role}"))
                     .detail(detail)
                     .description(format!(
                         "Verts: {} | Meshlets: {} | Rig: {}{bounds_txt}. Select to assign a .glb & tune live.",
@@ -207,28 +212,20 @@ impl WeaponMenu {
                 continue;
             }
             self.mapping_indices.push(idx);
-            let live = eng.is_hash_active(m.target.canonical_u64());
-            let tag = if live {
-                "LIVE"
-            } else if m.enabled {
-                "WAIT"
-            } else {
-                "OFF"
-            };
+            let status = eng.mapping_status(m);
+            let tag = status.short_tag();
             rows.push(
                 Row::submenu(format!("[{tag}] {label}"))
                     .detail(m.glb.clone())
                     .description(format!(
-                        "Scale [{:.2},{:.2},{:.2}] | Offset [{:.2},{:.2},{:.2}]m | Rot [{:.0},{:.0},{:.0}]deg",
+                        "{} | Scale [{:.2},{:.2},{:.2}] Offset [{:.2},{:.2},{:.2}]m",
+                        status.summary(),
                         m.transform.scale[0],
                         m.transform.scale[1],
                         m.transform.scale[2],
                         m.transform.offset[0],
                         m.transform.offset[1],
                         m.transform.offset[2],
-                        m.transform.rotation[0],
-                        m.transform.rotation[1],
-                        m.transform.rotation[2],
                     )),
             );
         }
@@ -316,7 +313,7 @@ impl WeaponMenu {
         };
         let mut eng = self.engine.borrow_mut();
         if ed.glb.is_empty() || !ed.enabled {
-            eng.restore_hash(ed.hash_u64);
+            eng.restore_target(&ed.target.canonical_key(), ed.hash_u64);
             if !ed.glb.is_empty() {
                 eng.config.upsert(ed.to_mapping());
             }
@@ -338,12 +335,20 @@ impl WeaponMenu {
                 }
                 None => String::new(),
             };
-            let existing = eng.config.find_any(part.model_hash).cloned();
+            let existing = eng
+                .config
+                .find_any_with_name(part.model_hash, part.asset_name.as_deref())
+                .cloned();
+            let default_target = part
+                .asset_name
+                .as_deref()
+                .and_then(HashTarget::parse)
+                .unwrap_or_else(|| HashTarget::from_live_hash(part.model_hash));
             (
                 existing
                     .as_ref()
                     .map(|m| m.target.clone())
-                    .unwrap_or_else(|| HashTarget::from_live_hash(part.model_hash)),
+                    .unwrap_or(default_target),
                 part.model_hash,
                 part.role.label().to_string(),
                 btxt,
@@ -609,20 +614,24 @@ impl MenuHandler for WeaponMenu {
                     }
                     (PAGE_EDITOR, Some("restore_part")) => {
                         if let Some(ed) = self.editor.as_mut() {
+                            let k = ed.target.canonical_key();
                             let h = ed.hash_u64;
                             ed.enabled = false;
-                            let n = self.engine.borrow_mut().restore_hash(h);
+                            let n = self.engine.borrow_mut().restore_target(&k, h);
                             let _ = g.notify(&format!("Restored part ({n} drawable(s) reverted)."));
                         }
                     }
                     (PAGE_EDITOR, Some("delete_mapping")) => {
                         if let Some(ed) = self.editor.as_mut() {
+                            let k = ed.target.canonical_key();
                             let h = ed.hash_u64;
                             ed.glb.clear();
                             ed.enabled = false;
                             let mut eng = self.engine.borrow_mut();
-                            eng.restore_hash(h);
-                            eng.config.remove_hash(h);
+                            eng.restore_target(&k, h);
+                            eng.config.mappings.retain(|m| {
+                                m.target.canonical_key() != k && !m.target.matches(h)
+                            });
                             let _ = eng.save_config_to_disk();
                             let _ = g.notify("Removed mapping & restored original part.");
                         }

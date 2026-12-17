@@ -26,6 +26,7 @@ use core::cell::RefCell;
 use viper::schedule::Flow;
 use viper::{Game, Key, Mod};
 
+pub mod asset_store;
 pub mod config;
 pub mod engine;
 pub mod menu;
