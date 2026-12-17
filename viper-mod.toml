@@ -1,0 +1,7 @@
+id = "weapon-glb-replacer"
+dll = "viper_weapon_glb_replacer.dll"
+name = "Weapon GLB Replacer"
+description = "Replace any in-game weapon or weapon-part / attachment model (receiver, barrel, magazine, scope, suppressor, grip, flashlight) by hex hash or model name with a custom .glb 3D mesh. Features native RAGE9 geometry + multi-material PBR texture atlas replacement, rigid and weapon-bone skinning support, streaming persistence, F7 in-game Scaleform weapon part inspector with live Scale/Offset/Rotation tuning, equipped_weapon_hashes.txt Blender bounds dumper, custom Launcher Config UI, and 100% clean original restore."
+license = "GPL-3.0-or-later"
+abi = 2
+ui = "ui/index.html"
